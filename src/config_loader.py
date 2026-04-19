@@ -6,6 +6,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Testnet by default so new clones do not hit mainnet without an explicit choice.
+USE_TESTNET = os.getenv("USE_TESTNET", "true").strip().lower() in {"1", "true", "yes", "on"}
+
 
 def _get_env(name: str, default: str | None = None, required: bool = False) -> str | None:
     """Fetch an environment variable with optional default and required validation."""
@@ -68,13 +71,25 @@ def _get_list(name: str, default: list[str] | None = None) -> list[str] | None:
     return values or default
 
 
+_hyperliquid_network_raw = (_get_env("HYPERLIQUID_NETWORK") or "mainnet").lower()
+_hyperliquid_network = "testnet" if USE_TESTNET else _hyperliquid_network_raw
+
+_dry_run_raw = os.getenv("HYPERLIQUID_DRY_RUN")
+if _dry_run_raw is None or str(_dry_run_raw).strip() == "":
+    # Safe default: dry-run when on testnet (no orders) until HYPERLIQUID_DRY_RUN=false.
+    _hyperliquid_dry_run = USE_TESTNET
+else:
+    _hyperliquid_dry_run = str(_dry_run_raw).strip().lower() in {"1", "true", "yes", "on"}
+
 CONFIG = {
     # Hyperliquid
+    "use_testnet": USE_TESTNET,
+    "hyperliquid_dry_run": _hyperliquid_dry_run,
     "hyperliquid_private_key": _get_env("HYPERLIQUID_PRIVATE_KEY") or _get_env("LIGHTER_PRIVATE_KEY"),
     "mnemonic": _get_env("MNEMONIC"),
     "hyperliquid_base_url": _get_env("HYPERLIQUID_BASE_URL"),
-    "hyperliquid_network": _get_env("HYPERLIQUID_NETWORK", "mainnet"),
-    "hyperliquid_vault_address": _get_env("HYPERLIQUID_VAULT_ADDRESS"),  # Main wallet address (agent signs on behalf)
+    "hyperliquid_network": _hyperliquid_network,
+    "hyperliquid_vault_address": _get_env("HYPERLIQUID_VAULT_ADDRESS") or _get_env("HYPERLIQUID_ACCOUNT_ADDRESS"),
 
     # LLM — Anthropic Claude API (primary)
     "anthropic_api_key": _get_env("ANTHROPIC_API_KEY", required=True),
@@ -93,10 +108,12 @@ CONFIG = {
 
     # Risk management
     "max_position_pct": _get_env("MAX_POSITION_PCT", "20"),
+    "max_position_usd": _get_env("MAX_POSITION_USD") or _get_env("MAX_POSITION_SIZE"),
     "max_loss_per_position_pct": _get_env("MAX_LOSS_PER_POSITION_PCT", "20"),
-    "max_leverage": _get_env("MAX_LEVERAGE", "10"),
+    "max_leverage": _get_env("MAX_LEVERAGE", "2"),
     "max_total_exposure_pct": _get_env("MAX_TOTAL_EXPOSURE_PCT", "80"),
     "daily_loss_circuit_breaker_pct": _get_env("DAILY_LOSS_CIRCUIT_BREAKER_PCT", "25"),
+    "max_daily_loss_usd": _get_env("MAX_DAILY_LOSS_USD") or _get_env("MAX_DAILY_LOSS"),
     "mandatory_sl_pct": _get_env("MANDATORY_SL_PCT", "5"),
     "max_concurrent_positions": _get_env("MAX_CONCURRENT_POSITIONS", "10"),
     "min_balance_reserve_pct": _get_env("MIN_BALANCE_RESERVE_PCT", "10"),

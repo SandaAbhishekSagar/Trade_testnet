@@ -11,15 +11,33 @@ from datetime import datetime, timezone
 from src.config_loader import CONFIG
 
 
+def _cfg_float(key: str) -> float | None:
+    raw = CONFIG.get(key)
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 class RiskManager:
     """Enforces risk limits on every trade before execution."""
 
     def __init__(self):
         self.max_position_pct = float(CONFIG.get("max_position_pct") or 10)
+        self.max_position_usd = _cfg_float("max_position_usd")
+        if self.max_position_usd is not None and 0 < self.max_position_usd < 11:
+            logging.warning(
+                "MAX_POSITION_USD=%s is below Hyperliquid's ~$11 minimum order; using 11",
+                self.max_position_usd,
+            )
+            self.max_position_usd = 11.0
         self.max_loss_per_position_pct = float(CONFIG.get("max_loss_per_position_pct") or 20)
         self.max_leverage = float(CONFIG.get("max_leverage") or 10)
         self.max_total_exposure_pct = float(CONFIG.get("max_total_exposure_pct") or 50)
         self.daily_loss_circuit_breaker_pct = float(CONFIG.get("daily_loss_circuit_breaker_pct") or 10)
+        self.max_daily_loss_usd = _cfg_float("max_daily_loss_usd")
         self.mandatory_sl_pct = float(CONFIG.get("mandatory_sl_pct") or 5)
         self.max_concurrent_positions = int(CONFIG.get("max_concurrent_positions") or 10)
         self.min_balance_reserve_pct = float(CONFIG.get("min_balance_reserve_pct") or 20)
@@ -90,6 +108,20 @@ class RiskManager:
         self._reset_daily_if_needed(account_value)
         if self.circuit_breaker_active:
             return False, "Daily loss circuit breaker is active — no new trades until tomorrow (UTC)"
+        if (
+            self.max_daily_loss_usd is not None
+            and self.max_daily_loss_usd > 0
+            and self.daily_high_value is not None
+            and self.daily_high_value > 0
+        ):
+            loss_usd = self.daily_high_value - account_value
+            if loss_usd >= self.max_daily_loss_usd:
+                self.circuit_breaker_active = True
+                self.circuit_breaker_date = datetime.now(timezone.utc).date()
+                return False, (
+                    f"Daily loss ${loss_usd:.2f} from high-water mark exceeds "
+                    f"MAX_DAILY_LOSS_USD (${self.max_daily_loss_usd:.2f})"
+                )
         if self.daily_high_value and self.daily_high_value > 0:
             drawdown_pct = ((self.daily_high_value - account_value) / self.daily_high_value) * 100
             if drawdown_pct >= self.daily_loss_circuit_breaker_pct:
@@ -242,6 +274,15 @@ class RiskManager:
             alloc_usd = max_alloc
             trade = {**trade, "allocation_usd": alloc_usd}
 
+        if self.max_position_usd is not None and self.max_position_usd > 0 and alloc_usd > self.max_position_usd:
+            logging.warning(
+                "RISK: Capping allocation from $%.2f to MAX_POSITION_USD $%.2f",
+                alloc_usd,
+                self.max_position_usd,
+            )
+            alloc_usd = self.max_position_usd
+            trade = {**trade, "allocation_usd": alloc_usd}
+
         # 4. Total exposure
         ok, reason = self.check_total_exposure(positions, alloc_usd, account_value)
         if not ok:
@@ -277,10 +318,12 @@ class RiskManager:
         """Return current risk parameters for inclusion in LLM context."""
         return {
             "max_position_pct": self.max_position_pct,
+            "max_position_usd": self.max_position_usd,
             "max_loss_per_position_pct": self.max_loss_per_position_pct,
             "max_leverage": self.max_leverage,
             "max_total_exposure_pct": self.max_total_exposure_pct,
             "daily_loss_circuit_breaker_pct": self.daily_loss_circuit_breaker_pct,
+            "max_daily_loss_usd": self.max_daily_loss_usd,
             "mandatory_sl_pct": self.mandatory_sl_pct,
             "max_concurrent_positions": self.max_concurrent_positions,
             "min_balance_reserve_pct": self.min_balance_reserve_pct,

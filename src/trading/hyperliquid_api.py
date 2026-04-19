@@ -55,15 +55,17 @@ class HyperliquidAPI:
             self.wallet = Account.from_mnemonic(CONFIG["mnemonic"])
         else:
             raise ValueError("Either HYPERLIQUID_PRIVATE_KEY/LIGHTER_PRIVATE_KEY or MNEMONIC must be provided")
-        # Choose base URL: allow override via env-config; fallback to network selection
+        # Choose base URL: USE_TESTNET / network / optional HYPERLIQUID_BASE_URL override
         network = (CONFIG.get("hyperliquid_network") or "mainnet").lower()
+        use_testnet = bool(CONFIG.get("use_testnet"))
         base_url = CONFIG.get("hyperliquid_base_url")
         if not base_url:
-            if network == "testnet":
-                base_url = getattr(constants, "TESTNET_API_URL", constants.MAINNET_API_URL)
+            if use_testnet or network == "testnet":
+                base_url = constants.TESTNET_API_URL
             else:
                 base_url = constants.MAINNET_API_URL
         self.base_url = base_url
+        self._dry_run = bool(CONFIG.get("hyperliquid_dry_run"))
         # Account address: the main wallet that holds funds.
         # The agent wallet (private key) is just the authorized signer.
         self.account_address = CONFIG.get("hyperliquid_vault_address")
@@ -75,6 +77,16 @@ class HyperliquidAPI:
         """Instantiate exchange and info client instances for the active base URL."""
         self.info = Info(self.base_url)
         self.exchange = Exchange(self.wallet, self.base_url, account_address=self.account_address)
+
+    def _dry_run_order_response(self, order_details: dict):
+        """Log and return a no-op exchange payload when dry-run mode is enabled."""
+        logging.info("[HYPERLIQUID DRY-RUN] Skipping live order: %s", order_details)
+        print(f"[TESTNET] Would execute trade: {order_details}")
+        return {
+            "status": "ok",
+            "dry_run": True,
+            "response": {"type": "order", "data": {"statuses": []}},
+        }
 
     def _reset_clients(self):
         """Recreate SDK clients after connection failures while logging failures."""
@@ -173,6 +185,10 @@ class HyperliquidAPI:
             Raw SDK response from :meth:`Exchange.market_open`.
         """
         amount = self.round_size(asset, amount)
+        if self._dry_run:
+            return self._dry_run_order_response(
+                {"op": "market_open", "side": "buy", "asset": asset, "amount": amount, "slippage": slippage}
+            )
         return await self._retry(lambda: self.exchange.market_open(asset, True, amount, None, slippage))
 
     async def place_sell_order(self, asset, amount, slippage=0.01):
@@ -187,6 +203,10 @@ class HyperliquidAPI:
             Raw SDK response from :meth:`Exchange.market_open`.
         """
         amount = self.round_size(asset, amount)
+        if self._dry_run:
+            return self._dry_run_order_response(
+                {"op": "market_open", "side": "sell", "asset": asset, "amount": amount, "slippage": slippage}
+            )
         return await self._retry(lambda: self.exchange.market_open(asset, False, amount, None, slippage))
 
     async def place_limit_buy(self, asset, amount, limit_price, tif="Gtc"):
@@ -204,6 +224,10 @@ class HyperliquidAPI:
         """
         amount = self.round_size(asset, amount)
         order_type = {"limit": {"tif": tif}}
+        if self._dry_run:
+            return self._dry_run_order_response(
+                {"op": "limit", "side": "buy", "asset": asset, "amount": amount, "limit_price": limit_price, "tif": tif}
+            )
         return await self._retry(lambda: self.exchange.order(asset, True, amount, limit_price, order_type))
 
     async def place_limit_sell(self, asset, amount, limit_price, tif="Gtc"):
@@ -220,6 +244,10 @@ class HyperliquidAPI:
         """
         amount = self.round_size(asset, amount)
         order_type = {"limit": {"tif": tif}}
+        if self._dry_run:
+            return self._dry_run_order_response(
+                {"op": "limit", "side": "sell", "asset": asset, "amount": amount, "limit_price": limit_price, "tif": tif}
+            )
         return await self._retry(lambda: self.exchange.order(asset, False, amount, limit_price, order_type))
 
     async def place_take_profit(self, asset, is_buy, amount, tp_price):
@@ -237,6 +265,10 @@ class HyperliquidAPI:
         """
         amount = self.round_size(asset, amount)
         order_type = {"trigger": {"triggerPx": tp_price, "isMarket": True, "tpsl": "tp"}}
+        if self._dry_run:
+            return self._dry_run_order_response(
+                {"op": "take_profit", "asset": asset, "is_buy_position": is_buy, "amount": amount, "tp_price": tp_price}
+            )
         return await self._retry(lambda: self.exchange.order(asset, not is_buy, amount, tp_price, order_type, True))
 
     async def place_stop_loss(self, asset, is_buy, amount, sl_price):
@@ -254,6 +286,10 @@ class HyperliquidAPI:
         """
         amount = self.round_size(asset, amount)
         order_type = {"trigger": {"triggerPx": sl_price, "isMarket": True, "tpsl": "sl"}}
+        if self._dry_run:
+            return self._dry_run_order_response(
+                {"op": "stop_loss", "asset": asset, "is_buy_position": is_buy, "amount": amount, "sl_price": sl_price}
+            )
         return await self._retry(lambda: self.exchange.order(asset, not is_buy, amount, sl_price, order_type, True))
 
     async def cancel_order(self, asset, oid):
@@ -266,6 +302,8 @@ class HyperliquidAPI:
         Returns:
             Raw SDK response from :meth:`Exchange.cancel`.
         """
+        if self._dry_run:
+            return self._dry_run_order_response({"op": "cancel", "asset": asset, "oid": oid})
         return await self._retry(lambda: self.exchange.cancel(asset, oid))
 
     async def cancel_all_orders(self, asset):

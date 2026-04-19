@@ -69,6 +69,11 @@ def main():
     agent = TradingAgent(hyperliquid=hyperliquid)
     risk_mgr = RiskManager()
 
+    print(
+        f"Hyperliquid: USE_TESTNET={CONFIG.get('use_testnet')} "
+        f"HYPERLIQUID_DRY_RUN={CONFIG.get('hyperliquid_dry_run')} "
+        f"API={hyperliquid.base_url}"
+    )
 
     start_time = datetime.now(timezone.utc)
     invocation_count = 0

@@ -5,11 +5,50 @@ Uses the Anthropic Claude API directly for trade decisions.
 
 import asyncio
 import anthropic
+import csv
+import os
 from src.config_loader import CONFIG
 from src.indicators.local_indicators import compute_all, last_n, latest
 import json
 import logging
 from datetime import datetime
+
+_TRADE_LOG_CSV = "trade_log.csv"
+
+
+def _prices_from_context_json(context: str) -> dict:
+    try:
+        payload = json.loads(context)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    out = {}
+    for row in payload.get("market_data") or []:
+        if isinstance(row, dict) and row.get("asset"):
+            out[row["asset"]] = row.get("current_price")
+    return out
+
+
+def append_trade_decision_csv(context: str, trade_decisions: list) -> None:
+    """Append one row per asset decision to trade_log.csv (creates file + headers if needed)."""
+    prices = _prices_from_context_json(context)
+    is_new = not os.path.exists(_TRADE_LOG_CSV)
+    with open(_TRADE_LOG_CSV, "a", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        if is_new:
+            writer.writerow(["timestamp", "asset", "action", "price", "pnl", "reason"])
+        ts = datetime.now().isoformat()
+        for item in trade_decisions:
+            if not isinstance(item, dict):
+                continue
+            asset = item.get("asset") or ""
+            writer.writerow([
+                ts,
+                asset,
+                item.get("action", ""),
+                prices.get(asset, ""),
+                "",
+                (item.get("rationale") or "")[:8000],
+            ])
 
 
 class TradingAgent:
@@ -28,6 +67,14 @@ class TradingAgent:
 
     def _decide(self, context, assets):
         """Dispatch decision request to Claude and enforce output contract."""
+
+        def _with_trade_log(result: dict) -> dict:
+            if isinstance(result, dict):
+                td = result.get("trade_decisions")
+                if isinstance(td, list):
+                    append_trade_decision_csv(context, td)
+            return result
+
         system_prompt = (
             "You are a rigorous QUANTITATIVE TRADER and interdisciplinary MATHEMATICIAN-ENGINEER optimizing risk-adjusted returns for perpetual futures under real execution, margin, and funding constraints.\n"
             "You will receive market + account context for SEVERAL assets, including:\n"
@@ -325,7 +372,7 @@ class TradingAgent:
                 parsed = json.loads(cleaned)
                 if not isinstance(parsed, dict):
                     logging.error("Expected dict, got: %s; attempting sanitize", type(parsed))
-                    return _sanitize_output(raw_text, assets)
+                    return _with_trade_log(_sanitize_output(raw_text, assets))
 
                 reasoning_text = parsed.get("reasoning", "") or ""
                 decisions = parsed.get("trade_decisions")
@@ -342,20 +389,20 @@ class TradingAgent:
                             item.setdefault("exit_plan", "")
                             item.setdefault("rationale", "")
                             normalized.append(item)
-                    return {"reasoning": reasoning_text, "trade_decisions": normalized}
+                    return _with_trade_log({"reasoning": reasoning_text, "trade_decisions": normalized})
 
                 logging.error("trade_decisions missing or invalid; attempting sanitize")
                 sanitized = _sanitize_output(raw_text, assets)
                 if sanitized.get("trade_decisions"):
-                    return sanitized
-                return {"reasoning": reasoning_text, "trade_decisions": []}
+                    return _with_trade_log(sanitized)
+                return _with_trade_log({"reasoning": reasoning_text, "trade_decisions": []})
 
             except (json.JSONDecodeError, KeyError, ValueError, TypeError) as e:
                 logging.error("JSON parse error: %s, content: %s", e, raw_text[:200])
                 sanitized = _sanitize_output(raw_text, assets)
                 if sanitized.get("trade_decisions"):
-                    return sanitized
-                return {
+                    return _with_trade_log(sanitized)
+                return _with_trade_log({
                     "reasoning": "Parse error",
                     "trade_decisions": [{
                         "asset": a,
@@ -366,10 +413,10 @@ class TradingAgent:
                         "exit_plan": "",
                         "rationale": "Parse error"
                     } for a in assets]
-                }
+                })
 
         # Exhausted tool loop
-        return {
+        return _with_trade_log({
             "reasoning": "tool loop cap",
             "trade_decisions": [{
                 "asset": a,
@@ -380,4 +427,4 @@ class TradingAgent:
                 "exit_plan": "",
                 "rationale": "tool loop cap"
             } for a in assets]
-        }
+        })
