@@ -56,7 +56,13 @@ class TradingAgent:
 
     def __init__(self, hyperliquid=None):
         self.model = CONFIG["llm_model"]
-        self.client = anthropic.Anthropic(api_key=CONFIG["anthropic_api_key"])
+        api_key = (CONFIG.get("anthropic_api_key") or "").strip()
+        if not api_key:
+            raise RuntimeError(
+                "ANTHROPIC_API_KEY is not set. Add it in your deployment "
+                "environment variables / secrets (container images usually do not load a local .env file)."
+            )
+        self.client = anthropic.Anthropic(api_key=api_key)
         self.hyperliquid = hyperliquid
         self.sanitize_model = CONFIG.get("sanitize_model") or "claude-haiku-4-5-20251001"
         self.max_tokens = int(CONFIG.get("max_tokens") or 4096)

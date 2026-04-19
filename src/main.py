@@ -65,6 +65,13 @@ def main():
     if not args.assets or not args.interval:
         parser.error("Please provide --assets and --interval, or set ASSETS and INTERVAL in .env")
 
+    if not (CONFIG.get("anthropic_api_key") or "").strip():
+        logging.error(
+            "ANTHROPIC_API_KEY is missing. Set it in your host or platform secrets "
+            "(Railway / Fly.io / Render / etc.); a .env file is only read if it exists in the container filesystem."
+        )
+        sys.exit(1)
+
     hyperliquid = HyperliquidAPI()
     agent = TradingAgent(hyperliquid=hyperliquid)
     risk_mgr = RiskManager()

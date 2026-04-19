@@ -91,8 +91,8 @@ CONFIG = {
     "hyperliquid_network": _hyperliquid_network,
     "hyperliquid_vault_address": _get_env("HYPERLIQUID_VAULT_ADDRESS") or _get_env("HYPERLIQUID_ACCOUNT_ADDRESS"),
 
-    # LLM — Anthropic Claude API (primary)
-    "anthropic_api_key": _get_env("ANTHROPIC_API_KEY", required=True),
+    # LLM — Anthropic Claude API (primary); validated when TradingAgent starts (not at import).
+    "anthropic_api_key": _get_env("ANTHROPIC_API_KEY", required=False),
     "llm_model": _get_env("LLM_MODEL", "claude-sonnet-4-20250514"),
     "sanitize_model": _get_env("SANITIZE_MODEL", "claude-haiku-4-5-20251001"),
     "max_tokens": _get_int("MAX_TOKENS", 4096),
